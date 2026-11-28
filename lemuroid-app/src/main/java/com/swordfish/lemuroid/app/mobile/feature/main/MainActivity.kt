@@ -54,6 +54,8 @@ import com.swordfish.lemuroid.app.mobile.feature.games.GamesScreen
 import com.swordfish.lemuroid.app.mobile.feature.games.GamesViewModel
 import com.swordfish.lemuroid.app.mobile.feature.home.HomeScreen
 import com.swordfish.lemuroid.app.mobile.feature.home.HomeViewModel
+import com.swordfish.lemuroid.app.mobile.feature.home.UiStyle
+import com.swordfish.lemuroid.app.mobile.feature.home.currentUiStyle
 import com.swordfish.lemuroid.app.mobile.feature.search.SearchScreen
 import com.swordfish.lemuroid.app.mobile.shared.compose.ui.CenterCardHost
 import com.swordfish.lemuroid.app.mobile.feature.search.SearchViewModel
@@ -267,28 +269,41 @@ class MainActivity : RetrogradeComponentActivity(), BusyActivity {
 
             // Vertical layout: one bar on the left for the main pages. The top bar stays on Search (it
             // holds the search box) and on the inner pages (title and back button).
-            val railVisible = rememberVerticalBar() && currentRoute.showBottomNavigation
+            val blocks = currentUiStyle == UiStyle.BLOCKS
+            val chipsVisible = blocks && currentRoute.showBottomNavigation
+            val railVisible = !blocks && rememberVerticalBar() && currentRoute.showBottomNavigation
             // 4:3 screens (RPC): no top bar on the main pages either way; Settings sits in the bar.
             val fourThree = remember { GameShortcutsSetting.defaultNested(applicationContext) }
-            val noTopBar = (railVisible || fourThree) && currentRoute.showBottomNavigation
+            val noTopBar = (chipsVisible || railVisible || fourThree) && currentRoute.showBottomNavigation
 
             Scaffold(
                 topBar = {
-                    if (!noTopBar || currentRoute == MainRoute.SEARCH) {
-                        MainTopBar(
-                            currentRoute = currentRoute,
-                            navController = navController,
-                            onHelpPressed = onHelpPressed,
-                            mainUIState = mainUIState,
-                            onUpdateQueryString = { mainViewModel.changeQueryString(it) },
-                        )
+                    Column {
+                        val searching = currentRoute == MainRoute.SEARCH
+                        if (!noTopBar || searching) {
+                            MainTopBar(
+                                currentRoute = currentRoute,
+                                navController = navController,
+                                onHelpPressed = onHelpPressed,
+                                mainUIState = mainUIState,
+                                onUpdateQueryString = { mainViewModel.changeQueryString(it) },
+                            )
+                        }
+                        if (chipsVisible) {
+                            BlocksNavigation(
+                                modifier =
+                                    if (searching) Modifier else Modifier.windowInsetsPadding(topSafeInsets()),
+                                currentRoute = currentRoute,
+                                navController = navController,
+                            )
+                        }
                     }
                 },
-                bottomBar = { if (!railVisible) MainNavigationBar(currentRoute, navController) },
+                bottomBar = { if (!blocks && !railVisible) MainNavigationBar(currentRoute, navController) },
             ) { padding ->
                 Row(
                     modifier =
-                        if (noTopBar && currentRoute != MainRoute.SEARCH) {
+                        if (noTopBar && !chipsVisible && currentRoute != MainRoute.SEARCH) {
                             Modifier.fillMaxSize().windowInsetsPadding(topSafeInsets())
                         } else {
                             Modifier.fillMaxSize()
@@ -322,7 +337,7 @@ class MainActivity : RetrogradeComponentActivity(), BusyActivity {
                                 ),
                             onGameClick = onGameClick,
                             onGameLongClick = onGameLongClick,
-                            onOpenCoreSelection = { navController.navigateToRoute(MainRoute.SETTINGS_CORES_SELECTION) },
+                            onOpenActivity = { navController.navigateToRoute(MainRoute.ACTIVITY) },
                         )
                     }
                     composable(MainRoute.FAVORITES) {

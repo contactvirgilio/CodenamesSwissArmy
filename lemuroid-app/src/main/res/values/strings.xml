@@ -447,4 +447,10 @@
     <string name="game_overlay_screenshot_saved">Saved</string>
     <string name="game_overlay_screenshot_failed">Couldn\'t save</string>
     <string name="title_all_systems">All systems</string>
+    <string name="home_continue">Continue</string>
+    <string name="home_this_week">This week</string>
+    <plurals name="home_week_games">
+        <item quantity="one">%d game</item>
+        <item quantity="other">%d games</item>
+    </plurals>
 </resources>

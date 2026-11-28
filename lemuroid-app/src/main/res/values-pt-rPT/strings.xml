@@ -394,4 +394,10 @@
     <string name="game_overlay_screenshot_saved">Guardada</string>
     <string name="game_overlay_screenshot_failed">Não foi possível guardar</string>
     <string name="title_all_systems">Todos os sistemas</string>
+    <string name="home_continue">Continuar</string>
+    <string name="home_this_week">Esta semana</string>
+    <plurals name="home_week_games">
+        <item quantity="one">%d jogo</item>
+        <item quantity="other">%d jogos</item>
+    </plurals>
 </resources>

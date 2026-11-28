@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.swordfish.lemuroid.app.shared.activity.PlayActivityLog
 import com.swordfish.lemuroid.app.shared.library.PendingOperationsMonitor
 import com.swordfish.lemuroid.app.shared.settings.StorageFrameworkPickerLauncher
 import com.swordfish.lemuroid.common.coroutines.combine
@@ -16,6 +17,7 @@ import com.swordfish.lemuroid.lib.library.CoreID
 import com.swordfish.lemuroid.lib.library.SystemID
 import com.swordfish.lemuroid.lib.library.db.RetrogradeDatabase
 import com.swordfish.lemuroid.lib.library.db.entity.Game
+import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -63,7 +65,39 @@ class HomeViewModel(
         val showNoMicrophonePermissionCard: Boolean = false,
         val showNoGamesCard: Boolean = false,
         val showDesmumeDeprecatedCard: Boolean = false,
+        val playTime: PlayTime = PlayTime(),
     )
+
+    /** Time played: per game (all time) and this week, Monday first, as in the Activity tab. */
+    data class PlayTime(
+        val byGame: Map<Int, Long> = emptyMap(),
+        val week: Long = 0,
+        val weekGames: Int = 0,
+    )
+
+    private val playTimeState = MutableStateFlow(PlayTime())
+
+    fun refreshPlayTime(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val entries = PlayActivityLog.readAll(appContext)
+            val monday =
+                Calendar.getInstance().apply {
+                    add(Calendar.DAY_OF_YEAR, -((get(Calendar.DAY_OF_WEEK) + 5) % 7))
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            val week = entries.filter { it.endTime >= monday }
+            playTimeState.value =
+                PlayTime(
+                    byGame = entries.groupBy { it.gameId }.mapValues { (_, list) -> list.sumOf { it.duration } },
+                    week = week.sumOf { it.duration },
+                    weekGames = week.map { it.gameId }.distinct().size,
+                )
+        }
+    }
 
     private val microphonePermissionEnabledState = MutableStateFlow(true)
     private val notificationsPermissionEnabledState = MutableStateFlow(true)
@@ -148,6 +182,7 @@ class HomeViewModel(
                 )
 
             uiStatesFlow
+                .combine(playTimeState) { state, playTime -> state.copy(playTime = playTime) }
                 .debounce(DEBOUNCE_TIME)
                 .flowOn(Dispatchers.IO)
                 .collect { uiStates.value = it }
