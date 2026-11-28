@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_loading_download_core">Downloading emulator…</string>
+
+    <string name="installing_core_notification_title">Updating emulators</string>
+    <string name="installing_core_notification_message">This may take a few minutes</string>
+
+    <string name="game_loader_error_load_core">The emulator for this system didn\'t load. Make sure you\'re online, then tap Scan for games in Settings. If it still fails, your device may not support this system.</string>
+</resources>

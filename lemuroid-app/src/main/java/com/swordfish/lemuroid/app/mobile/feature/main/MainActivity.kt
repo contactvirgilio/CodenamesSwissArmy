@@ -1,0 +1,577 @@
+package com.swordfish.lemuroid.app.mobile.feature.main
+
+import com.swordfish.lemuroid.app.mobile.feature.buttonmapping.ShortcutsEditor
+import kotlinx.coroutines.flow.first
+import com.swordfish.lemuroid.app.shared.input.InputKey
+import com.swordfish.lemuroid.app.mobile.feature.buttonmapping.ButtonMappingSettingsScreen
+import com.swordfish.lemuroid.app.shared.game.GameShortcutsSetting
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.view.KeyEvent
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.swordfish.lemuroid.app.shared.tiles.SystemTileColors
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.fredporciuncula.flow.preferences.FlowSharedPreferences
+import com.swordfish.lemuroid.R
+import com.swordfish.lemuroid.app.mobile.feature.activity.ActivityScreen
+import com.swordfish.lemuroid.app.mobile.feature.activity.ActivityViewModel
+import com.swordfish.lemuroid.app.mobile.feature.apps.AppsScreen
+import com.swordfish.lemuroid.app.mobile.feature.apps.HiddenAppsScreen
+import com.swordfish.lemuroid.app.mobile.feature.favorites.FavoritesScreen
+import com.swordfish.lemuroid.app.mobile.feature.favorites.FavoritesViewModel
+import com.swordfish.lemuroid.app.mobile.feature.games.GamesScreen
+import com.swordfish.lemuroid.app.mobile.feature.games.GamesViewModel
+import com.swordfish.lemuroid.app.mobile.feature.home.HomeScreen
+import com.swordfish.lemuroid.app.mobile.feature.home.HomeViewModel
+import com.swordfish.lemuroid.app.mobile.feature.search.SearchScreen
+import com.swordfish.lemuroid.app.mobile.shared.compose.ui.CenterCardHost
+import com.swordfish.lemuroid.app.mobile.feature.search.SearchViewModel
+import com.swordfish.lemuroid.app.mobile.feature.settings.advanced.AdvancedSettingsScreen
+import com.swordfish.lemuroid.app.mobile.feature.settings.advanced.AdvancedSettingsViewModel
+import com.swordfish.lemuroid.app.mobile.feature.settings.bios.BiosScreen
+import com.swordfish.lemuroid.app.mobile.feature.settings.bios.BiosSettingsViewModel
+import com.swordfish.lemuroid.app.mobile.feature.settings.coreselection.CoresSelectionScreen
+import com.swordfish.lemuroid.app.mobile.feature.settings.coreselection.CoresSelectionViewModel
+import com.swordfish.lemuroid.app.mobile.feature.settings.general.SettingsScreen
+import com.swordfish.lemuroid.app.mobile.feature.settings.general.SettingsViewModel
+import com.swordfish.lemuroid.app.mobile.feature.settings.inputdevices.InputDevicesSettingsScreen
+import com.swordfish.lemuroid.app.mobile.feature.settings.inputdevices.InputDevicesSettingsViewModel
+import com.swordfish.lemuroid.app.mobile.feature.shortcuts.ShortcutsGenerator
+import com.swordfish.lemuroid.app.mobile.feature.systems.ALL_SYSTEMS_ID
+import com.swordfish.lemuroid.app.mobile.feature.systems.MetaSystemsScreen
+import com.swordfish.lemuroid.app.mobile.feature.systems.MetaSystemsViewModel
+import com.swordfish.lemuroid.app.mobile.shared.compose.ui.AppTheme
+import com.swordfish.lemuroid.app.shared.GameInteractor
+import com.swordfish.lemuroid.app.shared.game.BaseGameActivity
+import com.swordfish.lemuroid.app.shared.game.GameLauncher
+import com.swordfish.lemuroid.app.shared.input.InputDeviceManager
+import com.swordfish.lemuroid.app.shared.launcher.HomeLauncher
+import com.swordfish.lemuroid.app.shared.main.BusyActivity
+import com.swordfish.lemuroid.app.shared.main.GameLaunchTaskHandler
+import com.swordfish.lemuroid.app.shared.settings.SettingsInteractor
+import com.swordfish.lemuroid.app.shared.settings.SettingsSnapshot
+import com.swordfish.lemuroid.app.shared.sounds.NavigationSounds
+import com.swordfish.lemuroid.app.shared.storage.PublicStorageAccess
+import com.swordfish.lemuroid.common.coroutines.safeLaunch
+import com.swordfish.lemuroid.ext.feature.review.ReviewManager
+import com.swordfish.lemuroid.lib.android.RetrogradeComponentActivity
+import com.swordfish.lemuroid.lib.bios.BiosManager
+import com.swordfish.lemuroid.lib.core.CoresSelection
+import com.swordfish.lemuroid.lib.injection.PerActivity
+import com.swordfish.lemuroid.lib.library.MetaSystemID
+import com.swordfish.lemuroid.lib.library.SystemID
+import com.swordfish.lemuroid.lib.library.db.RetrogradeDatabase
+import com.swordfish.lemuroid.lib.library.db.entity.Game
+import com.swordfish.lemuroid.lib.preferences.SharedPreferencesHelper
+import com.swordfish.lemuroid.lib.savesync.SaveSyncManager
+import com.swordfish.lemuroid.lib.storage.DirectoriesManager
+import dagger.Provides
+import de.charlex.compose.material3.HtmlText
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
+import javax.inject.Inject
+
+@OptIn(DelicateCoroutinesApi::class)
+class MainActivity : RetrogradeComponentActivity(), BusyActivity {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handled = super.dispatchKeyEvent(event)
+        NavigationSounds.onKeyEvent(this, event, handled)
+        return handled
+    }
+
+    @Inject
+    lateinit var gameLaunchTaskHandler: GameLaunchTaskHandler
+
+    @Inject
+    lateinit var saveSyncManager: SaveSyncManager
+
+    @Inject
+    lateinit var retrogradeDb: RetrogradeDatabase
+
+    @Inject
+    lateinit var gameInteractor: GameInteractor
+
+    @Inject
+    lateinit var biosManager: BiosManager
+
+    @Inject
+    lateinit var coresSelection: CoresSelection
+
+    @Inject
+    lateinit var settingsInteractor: SettingsInteractor
+
+    @Inject
+    lateinit var inputDeviceManager: InputDeviceManager
+
+    private val reviewManager = ReviewManager()
+
+    private val mainViewModel: MainViewModel by viewModels {
+        MainViewModel.Factory(applicationContext, saveSyncManager)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            SystemBarStyle.dark(Color.TRANSPARENT),
+            SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        super.onCreate(savedInstanceState)
+        SystemTileColors.refresh(SharedPreferencesHelper.getSharedPreferences(applicationContext))
+
+        GlobalScope.safeLaunch {
+            reviewManager.initialize(applicationContext)
+        }
+
+        // When used as the home screen, Back on the main screen has nowhere to go: stay here
+        // instead of closing (screens inside the app still handle Back first).
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (HomeLauncher.isHomeIntent(intent) || HomeLauncher.isDefaultHome(this@MainActivity)) return
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            },
+        )
+
+        NavigationSounds.preload(applicationContext)
+
+        setContent {
+            val navController = rememberNavController()
+            Box(modifier = Modifier.fillMaxSize()) {
+                MainScreen(navController)
+                CenterCardHost()
+            }
+        }
+
+        if (savedInstanceState == null) {
+            PublicStorageAccess.requestIfNeeded(this)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Keep the copy of the settings in Lemuroid/settings up to date.
+        val context = applicationContext
+        GlobalScope.safeLaunch { SettingsSnapshot.save(context) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideStatusBar()
+    }
+
+    /** The status bar stays out of the way, as in games; swiping down from the top shows it briefly. */
+    private fun hideStatusBar() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Screenshots taken in the game (another process) show up when the library comes back.
+        com.swordfish.lemuroid.app.shared.screenshots.ScreenshotManager.refresh()
+        SystemTileColors.refresh(SharedPreferencesHelper.getSharedPreferences(applicationContext))
+        // First launch after a reinstall: bring back the settings kept in Lemuroid/settings as soon
+        // as "All files access" is allowed, then reload so they take effect.
+        if (SettingsSnapshot.restoreIfNeeded(applicationContext)) {
+            recreate()
+            return
+        }
+        // Games started in their own task (home screen mode) don't report back when they end.
+        if (GameLauncher.pendingBackgroundWork) {
+            GameLauncher.pendingBackgroundWork = false
+            gameLaunchTaskHandler.rescheduleBackgroundWork(applicationContext)
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun MainScreen(navController: NavHostController) {
+        AppTheme {
+            val navBackStackEntry = navController.currentBackStackEntryAsState()
+            val currentDestination = navBackStackEntry.value?.destination
+            val currentRoute =
+                currentDestination?.route
+                    ?.let { MainRoute.findByRoute(it) }
+                    ?: MainRoute.HOME
+
+            val infoDialogDisplayed =
+                remember {
+                    mutableStateOf(false)
+                }
+
+            LaunchedEffect(currentRoute) {
+                mainViewModel.changeRoute(currentRoute)
+            }
+
+            val selectedGameState =
+                remember {
+                    mutableStateOf<Game?>(null)
+                }
+
+            val onGameLongClick = { game: Game ->
+                selectedGameState.value = game
+            }
+
+            val onGameClick = { game: Game ->
+                gameInteractor.onGamePlay(game)
+            }
+
+            val onGameFavoriteToggle = { game: Game, isFavorite: Boolean ->
+                gameInteractor.onFavoriteToggle(game, isFavorite)
+            }
+
+            val onHelpPressed = {
+                infoDialogDisplayed.value = true
+            }
+
+            val mainUIState =
+                mainViewModel.state
+                    .collectAsState(MainViewModel.UiState())
+                    .value
+
+            // Vertical layout: one bar on the left for the main pages. The top bar stays on Search (it
+            // holds the search box) and on the inner pages (title and back button).
+            val railVisible = rememberVerticalBar() && currentRoute.showBottomNavigation
+            // 4:3 screens (RPC): no top bar on the main pages either way; Settings sits in the bar.
+            val fourThree = remember { GameShortcutsSetting.defaultNested(applicationContext) }
+            val noTopBar = (railVisible || fourThree) && currentRoute.showBottomNavigation
+
+            Scaffold(
+                topBar = {
+                    if (!noTopBar || currentRoute == MainRoute.SEARCH) {
+                        MainTopBar(
+                            currentRoute = currentRoute,
+                            navController = navController,
+                            onHelpPressed = onHelpPressed,
+                            mainUIState = mainUIState,
+                            onUpdateQueryString = { mainViewModel.changeQueryString(it) },
+                        )
+                    }
+                },
+                bottomBar = { if (!railVisible) MainNavigationBar(currentRoute, navController) },
+            ) { padding ->
+                Row(
+                    modifier =
+                        if (noTopBar && currentRoute != MainRoute.SEARCH) {
+                            Modifier.fillMaxSize().windowInsetsPadding(topSafeInsets())
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                ) {
+                    if (railVisible) {
+                        MainNavigationRail(
+                            currentRoute = currentRoute,
+                            navController = navController,
+                            onHelpPressed = onHelpPressed,
+                            operationsInProgress = mainUIState.operationInProgress,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                NavHost(
+                    modifier = Modifier.fillMaxSize(),
+                    navController = navController,
+                    startDestination = MainRoute.HOME.route,
+                ) {
+                    composable(MainRoute.HOME) {
+                        HomeScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        HomeViewModel.Factory(
+                                            applicationContext,
+                                            retrogradeDb,
+                                            coresSelection,
+                                        ),
+                                ),
+                            onGameClick = onGameClick,
+                            onGameLongClick = onGameLongClick,
+                            onOpenCoreSelection = { navController.navigateToRoute(MainRoute.SETTINGS_CORES_SELECTION) },
+                        )
+                    }
+                    composable(MainRoute.FAVORITES) {
+                        FavoritesScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory = FavoritesViewModel.Factory(retrogradeDb),
+                                ),
+                            onGameClick = onGameClick,
+                            onGameLongClick = onGameLongClick,
+                        )
+                    }
+                    composable(MainRoute.ACTIVITY) {
+                        ActivityScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory = ActivityViewModel.Factory(applicationContext, retrogradeDb),
+                                ),
+                        )
+                    }
+                    composable(MainRoute.APPS) {
+                        AppsScreen(modifier = Modifier.padding(padding))
+                    }
+                    composable(MainRoute.SEARCH) {
+                        SearchScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory = SearchViewModel.Factory(retrogradeDb),
+                                ),
+                            searchQuery = mainUIState.searchQuery,
+                            onGameClick = onGameClick,
+                            onGameLongClick = onGameLongClick,
+                            onGameFavoriteToggle = onGameFavoriteToggle,
+                            onResetSearchQuery = { mainViewModel.changeQueryString("") },
+                        )
+                    }
+                    composable(MainRoute.SYSTEMS) {
+                        MetaSystemsScreen(
+                            modifier = Modifier.padding(padding),
+                            navController = navController,
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        MetaSystemsViewModel.Factory(
+                                            retrogradeDb,
+                                            applicationContext,
+                                        ),
+                                ),
+                        )
+                    }
+                    composable(MainRoute.SYSTEM_GAMES) { entry ->
+                        val metaSystemId = entry.arguments?.getString("metaSystemId")
+                        GamesScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        GamesViewModel.Factory(
+                                            retrogradeDb,
+                                            metaSystemId?.takeIf { it != ALL_SYSTEMS_ID }?.let { MetaSystemID.valueOf(it) },
+                                        ),
+                                ),
+                            onGameClick = onGameClick,
+                            onGameLongClick = onGameLongClick,
+                            onGameFavoriteToggle = onGameFavoriteToggle,
+                        )
+                    }
+                    composable(MainRoute.SETTINGS) {
+                        SettingsScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        SettingsViewModel.Factory(
+                                            applicationContext,
+                                            settingsInteractor,
+                                            saveSyncManager,
+                                            FlowSharedPreferences(
+                                                SharedPreferencesHelper.getLegacySharedPreferences(
+                                                    applicationContext,
+                                                ),
+                                            ),
+                                        ),
+                                ),
+                            navController = navController,
+                            retrogradeDb = retrogradeDb,
+                            onHelp = onHelpPressed,
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_ADVANCED) {
+                        AdvancedSettingsScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        AdvancedSettingsViewModel.Factory(
+                                            applicationContext,
+                                            settingsInteractor,
+                                        ),
+                                ),
+                            navController = navController,
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_BIOS) {
+                        BiosScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory = BiosSettingsViewModel.Factory(biosManager),
+                                ),
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_CORES_SELECTION) {
+                        CoresSelectionScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        CoresSelectionViewModel.Factory(
+                                            applicationContext,
+                                            coresSelection,
+                                        ),
+                                ),
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_SHORTCUTS) {
+                        ShortcutsEditor(
+                            modifier = Modifier.padding(padding),
+                            translate = { event ->
+                                inputDeviceManager.getInputBindingsObservable().first()(event.device)[InputKey(event.keyCode)]?.keyCode
+                                    ?: event.keyCode
+                            },
+                            onDone = { navController.popBackStack() },
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_BUTTON_MAPPING) {
+                        ButtonMappingSettingsScreen(
+                            modifier = Modifier.padding(padding),
+                            translate = { event ->
+                                inputDeviceManager.getInputBindingsObservable().first()(event.device)[InputKey(event.keyCode)]?.keyCode
+                                    ?: event.keyCode
+                            },
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_INPUT_DEVICES) {
+                        InputDevicesSettingsScreen(
+                            modifier = Modifier.padding(padding),
+                            viewModel =
+                                viewModel(
+                                    factory =
+                                        InputDevicesSettingsViewModel.Factory(
+                                            applicationContext,
+                                            inputDeviceManager,
+                                        ),
+                                ),
+                        )
+                    }
+                    composable(MainRoute.SETTINGS_HIDDEN_APPS) {
+                        HiddenAppsScreen(modifier = Modifier.padding(padding))
+                    }
+                }
+                    }
+                }
+            }
+
+            MainGameContextActions(
+                selectedGameState = selectedGameState,
+                shortcutSupported = gameInteractor.supportShortcuts(),
+                onGamePlay = { gameInteractor.onGamePlay(it, forceResume = true) },
+                onGameRestart = { gameInteractor.onGameRestart(it) },
+                onFavoriteToggle = { game: Game, isFavorite: Boolean ->
+                    gameInteractor.onFavoriteToggle(game, isFavorite)
+                },
+                onCreateShortcut = { gameInteractor.onCreateShortcut(it) },
+            )
+
+            if (infoDialogDisplayed.value) {
+                val message =
+                    remember {
+                        val systemFolders =
+                            SystemID.values()
+                                .joinToString(", ") { "<i>${it.dbname}</i>" }
+
+                        getString(R.string.lemuroid_help_content)
+                            .replace("\$SYSTEMS", systemFolders)
+                    }
+
+                AlertDialog(
+                    text = {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            HtmlText(text = message)
+                        }
+                    },
+                    onDismissRequest = { infoDialogDisplayed.value = false },
+                    confirmButton = { },
+                )
+            }
+        }
+    }
+
+    override fun activity(): Activity = this
+
+    override fun isBusy(): Boolean = mainViewModel.state.value.operationInProgress ?: false
+
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        when (requestCode) {
+            BaseGameActivity.REQUEST_PLAY_GAME -> {
+                GlobalScope.safeLaunch {
+                    gameLaunchTaskHandler.handleGameFinish(
+                        true,
+                        this@MainActivity,
+                        resultCode,
+                        data,
+                    )
+                }
+            }
+        }
+    }
+
+    @dagger.Module
+    abstract class Module {
+        @dagger.Module
+        companion object {
+            @Provides
+            @PerActivity
+            @JvmStatic
+            fun settingsInteractor(
+                activity: MainActivity,
+                directoriesManager: DirectoriesManager,
+            ) = SettingsInteractor(activity, directoriesManager)
+
+            @Provides
+            @PerActivity
+            @JvmStatic
+            fun gameInteractor(
+                activity: MainActivity,
+                retrogradeDb: RetrogradeDatabase,
+                shortcutsGenerator: ShortcutsGenerator,
+                gameLauncher: GameLauncher,
+            ) = GameInteractor(activity, retrogradeDb, false, shortcutsGenerator, gameLauncher)
+        }
+    }
+}

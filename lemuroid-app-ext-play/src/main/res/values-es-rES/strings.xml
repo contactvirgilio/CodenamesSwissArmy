@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gdrive_sign_in_failed">No se ha podido iniciar sesión en Google: %s (%s)</string>
+    <string name="gdrive_sign_in_success">Sesión iniciada en Google como %s</string>
+    <string name="gdrive_sign_out_success">Sesión de Google cerrada</string>
+    <string name="gdrive_missing_play_services">Google Drive necesita los servicios de Google Play, que este dispositivo no tiene.</string>
+    <string name="gdrive_connected_summary">Vinculado a %s</string>
+    <string name="gdrive_connected_none_summary">No conectado</string>
+    <string name="gdrive_last_sync_completed">Última sincronización: %s</string>
+    <string name="game_loading_download_core">Descargando el emulador…</string>
+    <string name="installing_core_notification_title">Actualizando emuladores</string>
+    <string name="installing_core_notification_message">Mira el progreso en la app Play Store.</string>
+    <string name="game_loader_error_load_core">El emulador de este sistema no se ha cargado. Comprueba que tienes internet y toca Escanear juegos en Ajustes. Si sigue fallando, puede que tu dispositivo no sea compatible con este sistema.</string>
+</resources>

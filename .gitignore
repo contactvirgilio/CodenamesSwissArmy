@@ -1,0 +1,24 @@
+build/
+out/
+dist/
+bin/
+gen/
+captures/
+classes/
+projectFilesBackup/
+project.properties
+.DS_Store
+.idea
+*.iml
+*.iws
+*.swp
+.cxx
+.gradle
+.externalNativeBuild
+local.properties
+release.jks
+.kotlin/
+
+# Extra cores and core assets fetched by the release workflow
+lemuroid-app/src/bundle/jniLibs/
+lemuroid-app/src/bundle/assets/

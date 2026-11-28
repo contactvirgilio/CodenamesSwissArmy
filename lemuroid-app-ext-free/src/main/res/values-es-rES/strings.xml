@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_loading_download_core">Descargando el emulador…</string>
+    <string name="installing_core_notification_title">Actualizando emuladores</string>
+    <string name="installing_core_notification_message">Puede tardar unos minutos</string>
+    <string name="game_loader_error_load_core">El emulador de este sistema no se ha cargado. Comprueba que tienes internet y toca Escanear juegos en Ajustes. Si sigue fallando, puede que tu dispositivo no sea compatible con este sistema.</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="game_loading_download_core">A transferir o emulador…</string>
+    <string name="installing_core_notification_title">A atualizar emuladores</string>
+    <string name="installing_core_notification_message">Pode demorar alguns minutos</string>
+    <string name="game_loader_error_load_core">O emulador deste sistema não carregou. Confirme que tem internet e toque em Procurar jogos nas Definições. Se continuar a falhar, o seu aparelho pode não suportar este sistema.</string>
+</resources>

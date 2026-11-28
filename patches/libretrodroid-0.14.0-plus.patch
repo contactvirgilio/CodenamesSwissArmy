@@ -1,0 +1,1142 @@
+diff --git a/libretrodroid/src/main/cpp/environment.cpp b/libretrodroid/src/main/cpp/environment.cpp
+index 941de81..c4f38b0 100644
+--- a/libretrodroid/src/main/cpp/environment.cpp
++++ b/libretrodroid/src/main/cpp/environment.cpp
+@@ -47,6 +47,7 @@ void Environment::deinitialize() {
+     hw_context_destroy = nullptr;
+ 
+     retro_disk_control_callback = nullptr;
++    inputDescriptors.clear();
+ 
+     savesDirectory = std::string();
+     systemDirectory = std::string();
+@@ -236,9 +237,18 @@ bool Environment::handle_callback_environment(unsigned cmd, void *data) {
+             return true;
+         }
+ 
+-        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
++        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
++            // Lemuroid Plus: keep the game's own button names (player 1 pad) for the mapping list.
+             LOGD("Called SET_INPUT_DESCRIPTORS");
+-            return false;
++            inputDescriptors.clear();
++            auto* descriptor = static_cast<const struct retro_input_descriptor*>(data);
++            for (; descriptor != nullptr && descriptor->description != nullptr; descriptor++) {
++                if (descriptor->port == 0 && descriptor->device == RETRO_DEVICE_JOYPAD) {
++                    inputDescriptors.emplace_back(descriptor->id, std::string(descriptor->description));
++                }
++            }
++            return true;
++        }
+ 
+         case RETRO_ENVIRONMENT_GET_VARIABLE:
+             LOGD("Called RETRO_ENVIRONMENT_GET_VARIABLE");
+@@ -480,3 +490,7 @@ void Environment::setEnableVirtualFileSystem(bool value) {
+ void Environment::setEnableMicrophone(bool value) {
+     this->enableMicrophone = value;
+ }
++
++const std::vector<std::pair<unsigned, std::string>> &Environment::getInputDescriptors() const {
++    return inputDescriptors;
++}
+diff --git a/libretrodroid/src/main/cpp/environment.h b/libretrodroid/src/main/cpp/environment.h
+index 9f4a06c..200e7fc 100644
+--- a/libretrodroid/src/main/cpp/environment.h
++++ b/libretrodroid/src/main/cpp/environment.h
+@@ -106,6 +106,8 @@ public:
+ 
+     const std::vector<struct Variable> getVariables() const;
+ 
++    const std::vector<std::pair<unsigned, std::string>> &getInputDescriptors() const;
++
+     const std::vector<std::vector<struct Controller>> &getControllers() const;
+ 
+ private:
+@@ -148,6 +150,7 @@ private:
+     bool dirtyVariables = false;
+ 
+     std::vector<std::vector<struct Controller>> controllers;
++    std::vector<std::pair<unsigned, std::string>> inputDescriptors;
+ };
+ 
+ struct Variable {
+diff --git a/libretrodroid/src/main/cpp/immersivemode.cpp b/libretrodroid/src/main/cpp/immersivemode.cpp
+index af92350..f998f0b 100644
+--- a/libretrodroid/src/main/cpp/immersivemode.cpp
++++ b/libretrodroid/src/main/cpp/immersivemode.cpp
+@@ -48,6 +48,7 @@ void ImmersiveMode::initializeShaders() {
+     blendTextureHandle = glGetUniformLocation(blendShaderProgram, "currentFrame");
+     blendPrevTextureHandle = glGetUniformLocation(blendShaderProgram, "previousFrame");
+     blendFactorHandle = glGetUniformLocation(blendShaderProgram, "blendFactor");
++    blendPlusHandle = glGetUniformLocation(blendShaderProgram, "plus");
+ 
+     std::string fragmentShaderSource = generateBlurShader();
+ 
+@@ -135,6 +136,7 @@ void ImmersiveMode::renderToFramebuffer(uintptr_t texture, GLfloat* gBackgroundV
+ 
+     glUseProgram(blendShaderProgram);
+     glUniform1f(blendFactorHandle, blendFactor);
++    glUniform1f(blendPlusHandle, plus ? 1.0f : 0.0f);
+ 
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, texture);
+diff --git a/libretrodroid/src/main/cpp/immersivemode.h b/libretrodroid/src/main/cpp/immersivemode.h
+index 50f066e..7634c65 100644
+--- a/libretrodroid/src/main/cpp/immersivemode.h
++++ b/libretrodroid/src/main/cpp/immersivemode.h
+@@ -63,6 +63,9 @@ public:
+         blendFactor(config.blendFactor)
+     {}
+ 
++    // Lemuroid Plus: Glow+ (colourful pixels win, gently boosted).
++    void setPlus(bool enabled) { plus = enabled; }
++
+     void renderBackground(
+         unsigned screenWidth,
+         unsigned screenHeight,
+@@ -135,12 +138,44 @@ private:
+         uniform lowp sampler2D currentFrame;
+         uniform lowp sampler2D previousFrame;
+         uniform float blendFactor;
++        // Lemuroid Plus "Glow+": 1.0 = weight colourful pixels and boost them, 0.0 = plain glow.
++        uniform float plus;
++
++        // How much a pixel counts in Glow+: vivid colours a lot, white/grey/black barely.
++        mediump float vividness(lowp vec3 c) {
++            mediump float hi = max(c.r, max(c.g, c.b));
++            mediump float lo = min(c.r, min(c.g, c.b));
++            mediump float sat = hi > 0.0 ? (hi - lo) / hi : 0.0;
++            return sat * sat * hi * 8.0 + 0.02;
++        }
+ 
+         void main() {
+             lowp float margin = -0.125;
+             mediump vec2 adjustedCoord = vTexCoord * (1.0 - 2.0 * margin) + margin;
+-            lowp vec4 currentColor = texture2D(currentFrame, adjustedCoord);
+             lowp vec4 prevColor = texture2D(previousFrame, vTexCoord);
++            lowp vec4 currentColor;
++            if (plus > 0.5) {
++                // Read a 6x6 grid over this cell (one of 8x8) instead of a single sample.
++                mediump vec2 cell = vec2(1.0 - 2.0 * margin) / 8.0;
++                mediump vec3 sum = vec3(0.0);
++                mediump float weights = 0.0;
++                for (int y = 0; y < 6; y++) {
++                    for (int x = 0; x < 6; x++) {
++                        mediump vec2 offset = (vec2(float(x), float(y)) + 0.5) / 6.0 - 0.5;
++                        lowp vec3 c = texture2D(currentFrame, adjustedCoord + offset * cell).rgb;
++                        mediump float w = vividness(c);
++                        sum += c * w;
++                        weights += w;
++                    }
++                }
++                mediump vec3 avg = sum / weights;
++                // A gentle saturation boost and lift (the blur pass halves brightness later).
++                mediump float luma = dot(avg, vec3(0.299, 0.587, 0.114));
++                mediump vec3 vivid = clamp(mix(vec3(luma), avg, 1.45) * 1.2, 0.0, 1.0);
++                currentColor = vec4(vivid, 1.0);
++            } else {
++                currentColor = texture2D(currentFrame, adjustedCoord);
++            }
+             gl_FragColor = mix(prevColor, currentColor, blendFactor);
+         }
+     )";
+@@ -191,6 +226,8 @@ private:
+     GLint blendTextureHandle = -1;
+     GLint blendPrevTextureHandle = -1;
+     GLint blendFactorHandle = -1;
++    GLint blendPlusHandle = -1;
++    bool plus = false;
+     int blendFramebufferWriteIndex = 0;
+     int blendFramebufferCurrent = 0;
+ };
+diff --git a/libretrodroid/src/main/cpp/libretrodroid.cpp b/libretrodroid/src/main/cpp/libretrodroid.cpp
+index 60640c4..319610f 100644
+--- a/libretrodroid/src/main/cpp/libretrodroid.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroid.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <EGL/egl.h>
+ 
++#include <cmath>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -217,6 +218,8 @@ void LibretroDroid::onSurfaceCreated() {
+     );
+ 
+     video = std::unique_ptr<Video>(newVideo);
++    video->updateStretch(stretch);
++    video->setImmersivePlus(immersivePlus);
+ 
+     if (Environment::getInstance().getHwContextReset() != nullptr) {
+         Environment::getInstance().getHwContextReset()();
+@@ -479,6 +482,8 @@ void LibretroDroid::step() {
+             Environment::getInstance().getGameGeometryWidth(),
+             Environment::getInstance().getGameGeometryHeight()
+         );
++        gameWidth = (int) Environment::getInstance().getGameGeometryWidth();
++        gameHeight = (int) Environment::getInstance().getGameGeometryHeight();
+ 
+         dirtyVideo = true;
+     }
+@@ -618,6 +623,14 @@ void LibretroDroid::afterGameLoad() {
+     updateAudioSampleRateMultiplier();
+ 
+     defaultAspectRatio = findDefaultAspectRatio(system_av_info);
++    gameWidth = (int) system_av_info.geometry.base_width;
++    gameHeight = (int) system_av_info.geometry.base_height;
++}
++
++int LibretroDroid::getGameRotation() const {
++    // Quarter turns (0-3) the core asked for with RETRO_ENVIRONMENT_SET_ROTATION.
++    float turns = Environment::getInstance().getScreenRotation() / (float) (-M_PI / 2.0);
++    return ((int) std::lround(turns) % 4 + 4) % 4;
+ }
+ 
+ float LibretroDroid::findDefaultAspectRatio(const retro_system_av_info& system_av_info) {
+@@ -643,6 +656,36 @@ void LibretroDroid::setViewport(Rect viewportRect) {
+     }
+ }
+ 
++void LibretroDroid::setStretch(bool stretch) {
++    this->stretch = stretch;
++
++    if (video) {
++        video->updateStretch(stretch);
++    }
++}
++
++void LibretroDroid::setImmersiveModeEnabled(bool enabled) {
++    immersiveModeEnabled = enabled && openglESVersion >= 3;
++
++    if (video) {
++        video->setImmersiveModeEnabled(immersiveModeEnabled);
++    }
++}
++
++bool LibretroDroid::captureRawFrame(std::vector<int32_t>& argb, int& width, int& height, int& quarterTurns) {
++    if (!video) return false;
++    quarterTurns = video->getQuarterTurns();
++    return video->captureRawFrame(argb, width, height);
++}
++
++void LibretroDroid::setImmersivePlus(bool enabled) {
++    immersivePlus = enabled;
++
++    if (video) {
++        video->setImmersivePlus(immersivePlus);
++    }
++}
++
+ void LibretroDroid::setViewportAlignment(unsigned int viewportAlignment) {
+     this-> viewportAlignment = viewportAlignment;
+ 
+diff --git a/libretrodroid/src/main/cpp/libretrodroid.h b/libretrodroid/src/main/cpp/libretrodroid.h
+index b507aee..fd610ba 100644
+--- a/libretrodroid/src/main/cpp/libretrodroid.h
++++ b/libretrodroid/src/main/cpp/libretrodroid.h
+@@ -108,6 +108,10 @@ public:
+ 
+     void refreshAspectRatio();
+     float getAspectRatio();
++    // Lemuroid Plus: the game's picture size as the core reports it (0 before a game is loaded).
++    int getGameWidth() const { return gameWidth; }
++    int getGameHeight() const { return gameHeight; }
++    int getGameRotation() const;
+ 
+     bool requiresVideoRefresh() const;
+     void clearRequiresVideoRefresh();
+@@ -134,6 +138,12 @@ public:
+ 
+     void setViewportAlignment(unsigned int viewportAlignment);
+ 
++    void setStretch(bool stretch);
++
++    void setImmersiveModeEnabled(bool enabled);
++    void setImmersivePlus(bool enabled);
++    bool captureRawFrame(std::vector<int32_t>& argb, int& width, int& height, int& quarterTurns);
++
+     void resetGlobalVariables();
+ 
+     // Handle callbacks
+@@ -171,9 +181,13 @@ private:
+     int openglESVersion = 2;
+     bool skipDuplicateFrames = false;
+     bool immersiveModeEnabled = false;
++    bool immersivePlus = false;
++    bool stretch = false;
+     ImmersiveMode::Config immersiveModeConfig {};
+ 
+     float defaultAspectRatio = 1.0;
++    int gameWidth = 0;
++    int gameHeight = 0;
+     bool dirtyVideo = false;
+ 
+     std::mutex coreLock;
+diff --git a/libretrodroid/src/main/cpp/libretrodroidjni.cpp b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+index 2ec15cf..1c7898a 100644
+--- a/libretrodroid/src/main/cpp/libretrodroidjni.cpp
++++ b/libretrodroid/src/main/cpp/libretrodroidjni.cpp
+@@ -85,6 +85,22 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_updateVari
+     Environment::getInstance().updateVariable(v.key, v.value);
+ }
+ 
++JNIEXPORT jobjectArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getInputDescriptors(
++    JNIEnv* env,
++    jclass obj
++) {
++    auto& descriptors = Environment::getInstance().getInputDescriptors();
++    jclass stringClass = env->FindClass("java/lang/String");
++    jobjectArray result = env->NewObjectArray(descriptors.size(), stringClass, nullptr);
++    for (int i = 0; i < descriptors.size(); i++) {
++        std::string entry = std::to_string(descriptors[i].first) + "|" + descriptors[i].second;
++        jstring value = env->NewStringUTF(entry.c_str());
++        env->SetObjectArrayElement(result, i, value);
++        env->DeleteLocalRef(value);
++    }
++    return result;
++}
++
+ JNIEXPORT jobjectArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getVariables(
+     JNIEnv* env,
+     jclass obj
+@@ -599,6 +615,49 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_setViewpor
+     LibretroDroid::getInstance().setViewportAlignment(viewportAlignment);
+ }
+ 
++JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_setStretch(
++    JNIEnv* env,
++    jclass obj,
++    jboolean stretch
++) {
++    LibretroDroid::getInstance().setStretch(stretch);
++}
++
++JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_setImmersiveModeEnabled(
++    JNIEnv* env,
++    jclass obj,
++    jboolean enabled
++) {
++    LibretroDroid::getInstance().setImmersiveModeEnabled(enabled);
++}
++
++// Lemuroid Plus: [width, height, quarter turns, pixels...] of the game's own picture, or null.
++JNIEXPORT jintArray JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_captureRawFrame(
++    JNIEnv* env,
++    jclass obj
++) {
++    std::vector<int32_t> argb;
++    int width = 0;
++    int height = 0;
++    int quarterTurns = 0;
++    if (!LibretroDroid::getInstance().captureRawFrame(argb, width, height, quarterTurns)) return nullptr;
++    jsize size = (jsize) argb.size() + 3;
++    jintArray result = env->NewIntArray(size);
++    if (result == nullptr) return nullptr;
++    jint header[3] = { width, height, quarterTurns };
++    env->SetIntArrayRegion(result, 0, 3, header);
++    env->SetIntArrayRegion(result, 3, (jsize) argb.size(), argb.data());
++    return result;
++}
++
++JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_setImmersivePlus(
++    JNIEnv* env,
++    jclass obj,
++    jboolean enabled
++) {
++    LibretroDroid::getInstance().setImmersivePlus(enabled);
++}
++
+ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_refreshAspectRatio(
+     JNIEnv* env,
+     jclass obj
+@@ -608,4 +667,21 @@ JNIEXPORT void JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_refreshAsp
+ 
+ }
+ 
++
++JNIEXPORT jint JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getGameWidth(JNIEnv* env, jclass obj) {
++    return LibretroDroid::getInstance().getGameWidth();
++}
++
++JNIEXPORT jint JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getGameHeight(JNIEnv* env, jclass obj) {
++    return LibretroDroid::getInstance().getGameHeight();
++}
++
++JNIEXPORT jint JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getGameRotation(JNIEnv* env, jclass obj) {
++    return LibretroDroid::getInstance().getGameRotation();
++}
++
++JNIEXPORT jfloat JNICALL Java_com_swordfish_libretrodroid_LibretroDroid_getGameAspectRatio(JNIEnv* env, jclass obj) {
++    return LibretroDroid::getInstance().getAspectRatio();
++}
++
+ }
+diff --git a/libretrodroid/src/main/cpp/renderers/es3/imagerendereres3.cpp b/libretrodroid/src/main/cpp/renderers/es3/imagerendereres3.cpp
+index eaa2343..b31b87f 100644
+--- a/libretrodroid/src/main/cpp/renderers/es3/imagerendereres3.cpp
++++ b/libretrodroid/src/main/cpp/renderers/es3/imagerendereres3.cpp
+@@ -99,6 +99,7 @@ void ImageRendererES3::setPixelFormat(int pixelFormat) {
+             this->glType = GL_UNSIGNED_BYTE;
+             this->bytesPerPixel = 4;
+             this->swapRedAndBlueChannels = true;
++            this->swapRedBlueOnRead = true;
+             break;
+ 
+         default:
+@@ -109,6 +110,7 @@ void ImageRendererES3::setPixelFormat(int pixelFormat) {
+             this->glType = GL_UNSIGNED_SHORT_5_6_5;
+             this->bytesPerPixel = 2;
+             this->swapRedAndBlueChannels = false;
++            this->swapRedBlueOnRead = false;
+             break;
+     }
+ }
+diff --git a/libretrodroid/src/main/cpp/renderers/renderer.h b/libretrodroid/src/main/cpp/renderers/renderer.h
+index dc8e5a9..4f748d1 100644
+--- a/libretrodroid/src/main/cpp/renderers/renderer.h
++++ b/libretrodroid/src/main/cpp/renderers/renderer.h
+@@ -50,6 +50,8 @@ public:
+ 
+ public:
+     std::pair<int, int> lastFrameSize;
++    // Lemuroid Plus: the texture holds blue in the red channel (fixed by a swizzle when drawing).
++    bool swapRedBlueOnRead = false;
+ };
+ 
+ }
+diff --git a/libretrodroid/src/main/cpp/shadermanager.cpp b/libretrodroid/src/main/cpp/shadermanager.cpp
+index b853a6a..363598e 100644
+--- a/libretrodroid/src/main/cpp/shadermanager.cpp
++++ b/libretrodroid/src/main/cpp/shadermanager.cpp
+@@ -125,6 +125,254 @@ const std::string ShaderManager::lcdShaderFragment =
+     "  gl_FragColor = vec4(mix(texel, mix(pixelLow, pixelHigh, mask), screenMaskStrength), 1.0);\n"
+     "}\n";
+ 
++// Lemuroid Plus: CRT-style scanlines. Each game row is drawn as a soft beam of light: brightest
++// in the middle of the row, fading towards its edges, and wider for bright pixels (like a CRT).
++// SCAN_STRENGTH sets how dark the gaps between rows get. Every screen pixel averages the beam over
++// its own height (3 samples), so fractional scales (e.g. 3.5x) stay smooth instead of stepping.
++// Pixels stay sharp across. Below about 2 screen rows per game row the lines fade out.
++// USE_MASK adds a soft aperture grille (every third screen column favours red, green or blue).
++const std::unordered_map<std::string, std::string> ShaderManager::scanlinesParams = {
++    { "SCAN_STRENGTH", "0.5" },
++    { "SCAN_BOOST", "0.1" },
++    { "BEAM_MIN", "0.14" },
++    { "BEAM_MAX", "0.28" },
++    { "USE_MASK", "0" },
++    { "MASK_STRENGTH", "0.2" },
++};
++
++const std::string ShaderManager::scanlinesFragment =
++    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
++    "#define HIGHP highp\n"
++    "#else\n"
++    "#define HIGHP mediump\n"
++    "#endif\n"
++    "\n"
++    "precision mediump float;\n"
++    "uniform lowp sampler2D texture;\n"
++    "uniform HIGHP vec2 textureSize;\n"
++    "uniform mediump float screenDensity;\n"
++    "\n"
++    "varying HIGHP vec2 coords;\n"
++    "varying HIGHP vec2 screenCoords;\n"
++    "\n"
++    "HIGHP float sharpX;\n"
++    "\n"
++    "lowp vec3 beam(HIGHP float y) {\n"
++    "  HIGHP float row = floor(y);\n"
++    "  mediump float d = y - row - 0.5;\n"
++    "  lowp vec3 c = texture2D(texture, vec2(sharpX, (row + 0.5) / textureSize.y)).rgb;\n"
++    "  mediump float luma = dot(c, vec3(0.299, 0.587, 0.114));\n"
++    "  mediump float w = mix(BEAM_MIN, BEAM_MAX, luma);\n"
++    "  mediump float profile = exp(-(d * d) / (2.0 * w * w));\n"
++    "  return c * profile;\n"
++    "}\n"
++    "\n"
++    "void main() {\n"
++    "  mediump float px = 1.0 / screenDensity;\n"
++    "  mediump float fx = fract(screenCoords.x);\n"
++    "  mediump float sx = 0.5 * (smoothstep(0.0, px, fx) + smoothstep(1.0 - px, 1.0, fx));\n"
++    "  sharpX = (floor(screenCoords.x) + sx) / textureSize.x;\n"
++    "\n"
++    "  HIGHP float y = screenCoords.y;\n"
++    "  lowp vec3 beams = (beam(y - px / 3.0) + beam(y) + beam(y + px / 3.0)) / 3.0;\n"
++    "  lowp vec3 plain = texture2D(texture, vec2(sharpX, (floor(y) + 0.5) / textureSize.y)).rgb;\n"
++    "\n"
++    "  mediump float strength = SCAN_STRENGTH * smoothstep(1.5, 2.5, screenDensity);\n"
++    "  lowp vec3 color = mix(plain, beams, strength) * (1.0 + SCAN_BOOST * smoothstep(1.5, 2.5, screenDensity));\n"
++    "\n"
++    "#if USE_MASK\n"
++    "  mediump float column = mod(floor(gl_FragCoord.x), 3.0);\n"
++    "  lowp vec3 mask = vec3(1.0 - MASK_STRENGTH);\n"
++    "  if (column < 0.5) mask.r = 1.0;\n"
++    "  else if (column < 1.5) mask.g = 1.0;\n"
++    "  else mask.b = 1.0;\n"
++    "  color = color * mask * (1.0 + 0.5 * MASK_STRENGTH);\n"
++    "#endif\n"
++    "\n"
++    "  gl_FragColor = vec4(min(color, vec3(1.0)), 1.0);\n"
++    "}\n";
++
++// Lemuroid Plus: handheld LCD (Game Boy, Game Boy Color, GBA) and Sunlit.
++// GRID: every pixel gap is exactly one screen pixel wide (a screen pixel is a gap when a cell edge
++// falls inside it), so the grid looks the same at whole and uneven scales; it fades out below ~3x.
++// GAP_LIGHT: Game Boy style light-grey gaps (else darker gaps for colour screens). SOFT_X: Game Boy
++// Color style blend with the side neighbour near the cell's left and right edges. PIX_SHADOW: faint
++// Game Boy pixel shadow down-right. SUBPIX: faint RGB stripes inside each cell (GBA).
++// SUNLIT: the screen is lit from the front like an unlit Game Boy Color in sunlight: dark and
++// colourful pixels cast a soft shadow down-right onto a paper-coloured back layer, light pixels
++// look see-through. Own implementation, inspired by the Pixel Transparency and Harlequin shaders.
++const std::unordered_map<std::string, std::string> ShaderManager::handheldParams = {
++    { "GRID", "1" },
++    { "GAP_LIGHT", "0" },
++    { "SOFT_X_ON", "0" },
++    { "SOFT_X", "0.18" },
++    { "PIX_SHADOW_ON", "0" },
++    { "PIX_SHADOW", "0.22" },
++    { "SUBPIX_ON", "0" },
++    { "SUBPIX", "0.07" },
++    { "BOOST", "1.0" },
++    { "SUNLIT", "0" },
++    { "SUN_STRENGTH", "0.55" },
++    { "SUN_OFFSET", "0.38" },
++    { "SUN_BLUR", "0.35" },
++    { "SUN_BRIGHT", "0" },
++    { "TRANSP", "0" },
++    { "RAINBOW", "0" },
++    { "SCAN_ON", "0" },
++    { "SCAN", "0.35" },
++    { "SCAN_BOOST", "0.06" },
++};
++
++const std::string ShaderManager::handheldFragment =
++    "#ifdef GL_OES_standard_derivatives\n"
++    "#extension GL_OES_standard_derivatives : enable\n"
++    "#endif\n"
++    "\n"
++    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
++    "#define HIGHP highp\n"
++    "#else\n"
++    "#define HIGHP mediump\n"
++    "#endif\n"
++    "\n"
++    "precision mediump float;\n"
++    "uniform lowp sampler2D texture;\n"
++    "uniform HIGHP vec2 textureSize;\n"
++    "uniform mediump float screenDensity;\n"
++    "uniform mediump vec2 screenDensityXY;\n"
++    "\n"
++    "varying HIGHP vec2 coords;\n"
++    "varying HIGHP vec2 screenCoords;\n"
++    "\n"
++    "lowp vec3 cell(HIGHP vec2 c) {\n"
++    "  return texture2D(texture, (floor(c) + 0.5) / textureSize).rgb;\n"
++    "}\n"
++    "\n"
++    "mediump float luma(lowp vec3 c) {\n"
++    "  return dot(c, vec3(0.299, 0.587, 0.114));\n"
++    "}\n"
++    "\n"
++    "#if SUNLIT || TRANSP\n"
++    "mediump float blocks(lowp vec3 c) {\n"
++    "  return clamp((1.0 - luma(c)) * 0.85 + (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 0.35, 0.0, 1.0);\n"
++    "}\n"
++    "\n"
++    "mediump float spread(HIGHP float q, HIGHP float i) {\n"
++    "  return smoothstep(i - SUN_BLUR, i + SUN_BLUR, q) - smoothstep(i + 1.0 - SUN_BLUR, i + 1.0 + SUN_BLUR, q);\n"
++    "}\n"
++    "#endif\n"
++    "\n"
++    "void main() {\n"
++    "  HIGHP vec2 sc = screenCoords;\n"
++    "  // Size of one screen pixel in game pixels, per axis. Measured by the GPU when it can (exact for\n"
++    "  // every scaling mode); otherwise from the picture size worked out by the app.\n"
++    "#ifdef GL_OES_standard_derivatives\n"
++    "  mediump vec2 px = max(vec2(abs(dFdx(sc.x)), abs(dFdy(sc.y))), vec2(0.0001));\n"
++    "#else\n"
++    "  mediump vec2 px = 1.0 / max(screenDensityXY, vec2(1.0));\n"
++    "#endif\n"
++    "  mediump vec2 density = 1.0 / px;\n"
++    "  mediump float fade = smoothstep(2.5, 3.5, min(density.x, density.y));\n"
++    "  lowp vec3 t = cell(sc);\n"
++    "  lowp vec3 color = t;\n"
++    "\n"
++    "#if GRID\n"
++    "  HIGHP vec2 f = fract(sc);\n"
++    "#if SOFT_X_ON\n"
++    "  lowp vec3 side = f.x < 0.5 ? cell(sc - vec2(1.0, 0.0)) : cell(sc + vec2(1.0, 0.0));\n"
++    "  mediump float e = clamp((abs(f.x - 0.5) - 0.5 + SOFT_X) / SOFT_X, 0.0, 1.0) * 0.5;\n"
++    "  t = mix(t, side, e * fade);\n"
++    "#endif\n"
++    "  // The last screen pixel of each game pixel is the gap: the next screen pixel over (or down) lands\n"
++    "  // in another game pixel. Exactly one line per edge at any scale.\n"
++    "  HIGHP vec2 a = floor(sc + 0.01 * px);\n"
++    "  HIGHP vec2 b = floor(sc + 1.01 * px);\n"
++    "  bool gap = a.x != b.x || a.y != b.y;\n"
++    "  lowp vec3 c = t;\n"
++    "  if (gap) {\n"
++    "#if GAP_LIGHT\n"
++    "    c = mix(t, vec3(0.80, 0.81, 0.78), 0.28);\n"
++    "#else\n"
++    "    c = t * 0.80;\n"
++    "#endif\n"
++    "  }\n"
++    "#if PIX_SHADOW_ON\n"
++    "  mediump float d = clamp(luma(t) - luma(cell(sc - vec2(0.25))), 0.0, 1.0);\n"
++    "  c *= 1.0 - PIX_SHADOW * 1.6 * d;\n"
++    "#endif\n"
++    "#if SUBPIX_ON\n"
++    "  mediump float column = floor(f.x * 3.0);\n"
++    "  lowp vec3 m = vec3(1.0 - SUBPIX);\n"
++    "  if (column < 0.5) m.r = 1.0;\n"
++    "  else if (column < 1.5) m.g = 1.0;\n"
++    "  else m.b = 1.0;\n"
++    "  c *= m * (1.0 + 0.6 * SUBPIX);\n"
++    "#endif\n"
++    "  color = mix(t, c * BOOST, fade);\n"
++    "#endif\n"
++    "\n"
++    "#if SUNLIT || TRANSP\n"
++    "  HIGHP vec2 q = sc - vec2(SUN_OFFSET);\n"
++    "  HIGHP vec2 base = floor(q);\n"
++    "  mediump float shadow = 0.0;\n"
++    "  for (int j = -1; j <= 1; j++) {\n"
++    "    for (int i = -1; i <= 1; i++) {\n"
++    "      HIGHP vec2 n = base + vec2(float(i), float(j));\n"
++    "      shadow += blocks(cell(n)) * spread(q.x, n.x) * spread(q.y, n.y);\n"
++    "    }\n"
++    "  }\n"
++    "#if TRANSP\n"
++    "  // Sunlit (pixel transparency): light pixels turn see-through and show a grey-beige backing, dark\n"
++    "  // pixels cast a soft shadow onto it. Own implementation, inspired by Pixel Transparency (M. Akins).\n"
++    "  mediump float tl = dot(t, vec3(0.2126, 0.7152, 0.0722));\n"
++    "  mediump float alpha = clamp(0.20 * tl * 2.665, 0.0, 1.0);\n"
++    "  lowp vec3 back = vec3(0.47, 0.48, 0.43);\n"
++    "#if RAINBOW\n"
++    "  mediump float u = (sc.x / textureSize.x * 0.9 + sc.y / textureSize.y * 0.6) * 1.8;\n"
++    "  lowp vec3 rb = vec3(cos(6.2831853 * u), cos(6.2831853 * (u + 0.33)), cos(6.2831853 * (u + 0.66)));\n"
++    "  rb *= rb;\n"
++    "  rb /= max(max(rb.r, rb.g), rb.b);\n"
++    "  back *= 0.82 + 0.18 * rb;\n"
++    "  lowp vec3 tint = t * t * rb;\n"
++    "  tint /= max(max(tint.r, tint.g), max(tint.b, 0.001));\n"
++    "  mediump float tk = 0.15 * (0.03 + 0.97 * tl);\n"
++    "#endif\n"
++    "  color = color * (1.0 - alpha) + back * 1.25 * alpha;\n"
++    "#if RAINBOW\n"
++    "  color *= 1.0 - tk + tk * tint;\n"
++    "#endif\n"
++    "  color *= 1.0 - 0.60 * clamp(shadow, 0.0, 1.0);\n"
++    "#else\n"
++    "#if SUN_BRIGHT\n"
++    "  // Sunlit bright: mid and dark colours lifted (whites stay white), a lighter shadow.\n"
++    "  color = pow(color, vec3(0.80));\n"
++    "  mediump float strength = SUN_STRENGTH * 0.91;\n"
++    "#else\n"
++    "  mediump float strength = SUN_STRENGTH;\n"
++    "#endif\n"
++    "  mediump float see = luma(t);\n"
++    "  lowp vec3 lit = color * (1.0 - 0.10 * see) + vec3(0.95, 0.94, 0.88) * (0.10 * see);\n"
++    "  color = lit * (1.0 - strength * clamp(shadow, 0.0, 1.0) * (0.35 + 0.65 * see));\n"
++    "#if SUN_BRIGHT\n"
++    "  color *= 1.04;\n"
++    "#endif\n"
++    "#endif\n"
++    "#endif\n"
++    "#if SCAN_ON\n"
++    "  mediump float sw = mix(0.14, 0.28, luma(t));\n"
++    "  mediump float sdy = px.y / 3.0;\n"
++    "  mediump float prof = 0.0;\n"
++    "  for (int k = -1; k <= 1; k++) {\n"
++    "    mediump float sd = fract(sc.y + float(k) * sdy) - 0.5;\n"
++    "    prof += exp(-(sd * sd) / (2.0 * sw * sw));\n"
++    "  }\n"
++    "  prof /= 3.0;\n"
++    "  mediump float sf = smoothstep(1.5, 2.5, density.y);\n"
++    "  color *= mix(1.0, prof, SCAN * sf) * (1.0 + SCAN_BOOST * sf);\n"
++    "#endif\n"
++    "\n"
++    "  gl_FragColor = vec4(min(color, vec3(1.0)), 1.0);\n"
++    "}\n";
++
+ const std::string ShaderManager::defaultSharpFragment =
+     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+     "#define HIGHP highp\n"
+@@ -1545,6 +1793,16 @@ ShaderManager::Chain ShaderManager::getShader(const ShaderManager::Config& confi
+         return { { { defaultShaderVertex, defaultSharpFragment, true, 1.0 } }, true };
+     }
+ 
++    case Type::SHADER_HANDHELD: {
++        std::string defines = buildDefines(handheldParams, config.params);
++        return { { { defines + defaultShaderVertex, defines + handheldFragment, true, 1.0 } }, true };
++    }
++
++    case Type::SHADER_SCANLINES: {
++        std::string defines = buildDefines(scanlinesParams, config.params);
++        return { { { defines + defaultShaderVertex, defines + scanlinesFragment, true, 1.0 } }, true };
++    }
++
+     case Type::SHADER_UPSCALE_CUT: {
+         std::string defines = buildDefines(cutUpscaleParams, config.params);
+         return { { {
+diff --git a/libretrodroid/src/main/cpp/shadermanager.h b/libretrodroid/src/main/cpp/shadermanager.h
+index 4407e8b..7783e67 100644
+--- a/libretrodroid/src/main/cpp/shadermanager.h
++++ b/libretrodroid/src/main/cpp/shadermanager.h
+@@ -51,6 +51,8 @@ public:
+         SHADER_UPSCALE_CUT = 4,
+         SHADER_UPSCALE_CUT2 = 5,
+         SHADER_UPSCALE_CUT3 = 6,
++        SHADER_SCANLINES = 7,
++        SHADER_HANDHELD = 8,
+     };
+ 
+     struct Config {
+@@ -70,6 +72,11 @@ private:
+     static const std::string crtShaderFragment;
+     static const std::string lcdShaderFragment;
+ 
++    static const std::unordered_map<std::string, std::string> scanlinesParams;
++    static const std::string scanlinesFragment;
++    static const std::unordered_map<std::string, std::string> handheldParams;
++    static const std::string handheldFragment;
++
+     static const std::unordered_map<std::string, std::string> cutUpscaleParams;
+     static const std::string cutUpscaleVertex;
+     static const std::string cutUpscaleFragment;
+diff --git a/libretrodroid/src/main/cpp/video.cpp b/libretrodroid/src/main/cpp/video.cpp
+index a75dbaf..bd15e28 100644
+--- a/libretrodroid/src/main/cpp/video.cpp
++++ b/libretrodroid/src/main/cpp/video.cpp
+@@ -131,6 +131,8 @@ void Video::updateProgram() {
+ 
+         shader.gScreenDensityHandle = glGetUniformLocation(shader.gProgram, "screenDensity");
+ 
++        shader.gScreenDensityXYHandle = glGetUniformLocation(shader.gProgram, "screenDensityXY");
++
+         shadersChain.push_back(shader);
+     });
+ 
+@@ -197,6 +199,11 @@ void Video::renderFrame() {
+ 
+         glUniform1f(shader.gScreenDensityHandle, getScreenDensity());
+ 
++        if (shader.gScreenDensityXYHandle != -1) {
++            auto densityXY = getScreenDensityXY();
++            glUniform2f(shader.gScreenDensityXYHandle, densityXY.first, densityXY.second);
++        }
++
+         glDrawArrays(GL_TRIANGLES, 0, 6);
+ 
+         glDisableVertexAttribArray(shader.gvPositionHandle);
+@@ -217,6 +224,63 @@ float Video::getScreenDensity() {
+     return std::min(videoLayout.getScreenWidth() / getTextureWidth(), videoLayout.getScreenHeight() / getTextureHeight());
+ }
+ 
++// Lemuroid Plus: the picture's real size on screen (Pixel-perfect and Integer can leave it smaller
++// than the screen, with different whole multiples across and down).
++std::pair<float, float> Video::getScreenDensityXY() {
++    auto& bounds = videoLayout.getRelativeForegroundBounds();
++    float width = std::abs(bounds[2] - bounds[0]) * videoLayout.getScreenWidth();
++    float height = std::abs(bounds[3] - bounds[1]) * videoLayout.getScreenHeight();
++    float textureWidth = std::max(getTextureWidth(), 1.0F);
++    float textureHeight = std::max(getTextureHeight(), 1.0F);
++    return { std::max(width / textureWidth, 1.0F), std::max(height / textureHeight, 1.0F) };
++}
++
++// Lemuroid Plus: reads the game's texture before any filter, for save pictures. Runs on the GL thread.
++bool Video::captureRawFrame(std::vector<int32_t>& argb, int& width, int& height) {
++    if (!renderer) return false;
++    width = renderer->lastFrameSize.first;
++    height = renderer->lastFrameSize.second;
++    if (width <= 0 || height <= 0) return false;
++
++    GLint previous = 0;
++    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
++    GLuint fbo = 0;
++    glGenFramebuffers(1, &fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, (GLuint) renderer->getTexture(), 0);
++    bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++    std::vector<uint8_t> rgba;
++    if (ok) {
++        rgba.resize((size_t) width * height * 4);
++        glPixelStorei(GL_PACK_ALIGNMENT, 4);
++        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
++        ok = glGetError() == GL_NO_ERROR;
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, previous);
++    glDeleteFramebuffers(1, &fbo);
++    if (!ok) return false;
++
++    bool swap = renderer->swapRedBlueOnRead;
++    argb.resize((size_t) width * height);
++    for (int y = 0; y < height; y++) {
++        // Hardware-rendered games draw upside down (bottom-left origin).
++        int sourceRow = rawBottomLeftOrigin ? height - 1 - y : y;
++        const uint8_t* in = rgba.data() + (size_t) sourceRow * width * 4;
++        int32_t* out = argb.data() + (size_t) y * width;
++        for (int x = 0; x < width; x++) {
++            uint32_t r = in[x * 4], g = in[x * 4 + 1], b = in[x * 4 + 2];
++            if (swap) std::swap(r, b);
++            out[x] = (int32_t) (0xFF000000u | (r << 16) | (g << 8) | b);
++        }
++    }
++    return true;
++}
++
++int Video::getQuarterTurns() {
++    int turns = (int) std::lround(videoLayout.getRotation() / (M_PI / 2.0));
++    return ((turns % 4) + 4) % 4;
++}
++
+ float Video::getTextureWidth() {
+     return renderer->lastFrameSize.first;
+ }
+@@ -270,6 +334,8 @@ Video::Video(
+     immersiveMode(immersiveModeConfig),
+     videoLayout(bottomLeftOrigin, rotation, viewportRect, viewportAlignment) {
+ 
++    rawBottomLeftOrigin = bottomLeftOrigin;
++
+     printGLString("Version", GL_VERSION);
+     printGLString("Vendor", GL_VENDOR);
+     printGLString("Renderer", GL_RENDERER);
+@@ -316,4 +382,19 @@ void Video::updateAspectRatio(float aspectRatio) {
+     videoLayout.updateAspectRatio(aspectRatio);
+ }
+ 
++void Video::updateStretch(bool stretch) {
++    videoLayout.updateStretch(stretch);
++    isDirty = true;
++}
++
++void Video::setImmersiveModeEnabled(bool enabled) {
++    immersiveModeEnabled = enabled;
++    isDirty = true;
++}
++
++void Video::setImmersivePlus(bool enabled) {
++    immersiveMode.setPlus(enabled);
++    isDirty = true;
++}
++
+ } //namespace libretrodroid
+diff --git a/libretrodroid/src/main/cpp/video.h b/libretrodroid/src/main/cpp/video.h
+index 05bd6b6..19272f2 100644
+--- a/libretrodroid/src/main/cpp/video.h
++++ b/libretrodroid/src/main/cpp/video.h
+@@ -18,6 +18,7 @@
+ #ifndef LIBRETRODROID_VIDEO_H
+ #define LIBRETRODROID_VIDEO_H
+ 
++#include <vector>
+ #include <GLES2/gl2.h>
+ #include <optional>
+ #include <array>
+@@ -50,6 +51,8 @@ public:
+         GLint gTextureHandle = 0;
+         GLint gPreviousPassTextureHandle = 0;
+         GLint gScreenDensityHandle = 0;
++        // Lemuroid Plus: screen pixels per game pixel on each axis, measured on the picture itself.
++        GLint gScreenDensityXYHandle = -1;
+         GLint gTextureSizeHandle = 0;
+     };
+ 
+@@ -68,6 +71,12 @@ public:
+     VideoLayout& getLayout() { return videoLayout; }
+ 
+     void updateAspectRatio(float aspectRatio);
++    void updateStretch(bool stretch);
++    void setImmersiveModeEnabled(bool enabled);
++    void setImmersivePlus(bool enabled);
++    // Lemuroid Plus: the game's own picture (no filter), as ARGB pixels at the game's resolution.
++    bool captureRawFrame(std::vector<int32_t>& argb, int& width, int& height);
++    int getQuarterTurns();
+     void updateScreenSize(unsigned screenWidth, unsigned screenHeight);
+     void updateViewportSize(Rect viewportRect);
+     void updateViewportAlignment(unsigned int viewportAlignment);
+@@ -91,12 +100,14 @@ private:
+     void updateProgram();
+ 
+     float getScreenDensity();
++    std::pair<float, float> getScreenDensityXY();
+     float getTextureWidth();
+     float getTextureHeight();
+ 
+     void initializeRenderer(RenderingOptions renderingOptions);
+ 
+ private:
++    bool rawBottomLeftOrigin = false;
+     ShaderManager::Config requestedShaderConfig = ShaderManager::Config {
+         ShaderManager::Type::SHADER_DEFAULT
+     };
+diff --git a/libretrodroid/src/main/cpp/videolayout.cpp b/libretrodroid/src/main/cpp/videolayout.cpp
+index 8b89326..167223d 100644
+--- a/libretrodroid/src/main/cpp/videolayout.cpp
++++ b/libretrodroid/src/main/cpp/videolayout.cpp
+@@ -50,7 +50,7 @@ void VideoLayout::updateForegroundVertices() {
+     float screenW = screenWidth * viewportRect.getWidth();
+     float screenH = screenHeight * viewportRect.getHeight();
+     float screenAspect = screenW / screenH;
+-    float contentAspect = aspectRatio;
++    float contentAspect = stretch ? screenAspect : aspectRatio;
+ 
+     float scaleX = viewportRect.getWidth();
+     float scaleY = viewportRect.getHeight();
+@@ -162,6 +162,11 @@ void VideoLayout::updateBackgroundVertices() {
+     backgroundVertices[11] = rotatedQuad[3][1];
+ }
+ 
++void libretrodroid::VideoLayout::updateStretch(bool stretch) {
++    this->stretch = stretch;
++    updateBuffers();
++}
++
+ void libretrodroid::VideoLayout::updateAspectRatio(float aspectRatio) {
+     LOGD("Updated aspect ratio to : %f", aspectRatio);
+ 
+diff --git a/libretrodroid/src/main/cpp/videolayout.h b/libretrodroid/src/main/cpp/videolayout.h
+index e567388..8b715d2 100644
+--- a/libretrodroid/src/main/cpp/videolayout.h
++++ b/libretrodroid/src/main/cpp/videolayout.h
+@@ -30,6 +30,8 @@ namespace libretrodroid {
+ 
+ class VideoLayout {
+ public:
++    // Lemuroid Plus: the core's rotation in radians (counter-clockwise quarter turns).
++    float getRotation() const { return rotation; }
+     VideoLayout(bool bottomLeftOrigin, float rotation, Rect viewportRect, unsigned int viewportAlignment);
+ 
+     void updateAspectRatio(float aspectRatio);
+@@ -42,6 +44,9 @@ public:
+ 
+     void updateRotation(float rotation);
+ 
++    // Lemuroid Plus: fill the viewport, ignoring the content aspect ratio.
++    void updateStretch(bool stretch);
++
+     std::array<float, 12>& getForegroundVertices() { return foregroundVertices; }
+     std::array<float, 12>& getBackgroundVertices() { return backgroundVertices; }
+     std::array<float, 12>& getFramebufferVertices() { return framebufferVertices; }
+@@ -55,6 +60,8 @@ public:
+     std::pair<float, float> getRelativePosition(float touchX, float touchY);
+ 
+ private:
++    bool stretch = false;
++
+     void updateBuffers();
+ 
+     void updateForegroundVertices();
+diff --git a/libretrodroid/src/main/java/com/swordfish/libretrodroid/GLRetroView.kt b/libretrodroid/src/main/java/com/swordfish/libretrodroid/GLRetroView.kt
+index 7eb8602..cac9e04 100644
+--- a/libretrodroid/src/main/java/com/swordfish/libretrodroid/GLRetroView.kt
++++ b/libretrodroid/src/main/java/com/swordfish/libretrodroid/GLRetroView.kt
+@@ -71,6 +71,21 @@ class GLRetroView(
+         LibretroDroid.setViewportAlignment(value.value)
+     }
+ 
++    /** Lemuroid Plus: fill the viewport instead of keeping the game's aspect ratio. */
++    var stretch: Boolean by Delegates.observable(false) { _, _, value ->
++        runOnEmulationThread(true) { LibretroDroid.setStretch(value) }
++    }
++
++    /** Lemuroid Plus: turn immersive mode (blurred background) on or off while running. */
++    var immersiveModeEnabled: Boolean by Delegates.observable(data.immersiveMode != null) { _, _, value ->
++        runOnEmulationThread(true) { LibretroDroid.setImmersiveModeEnabled(value) }
++    }
++
++    /** Lemuroid Plus: Glow+ (the glow favours the game's colourful pixels). */
++    var immersivePlus: Boolean by Delegates.observable(false) { _, _, value ->
++        runOnEmulationThread(true) { LibretroDroid.setImmersivePlus(value) }
++    }
++
+     private val openGLESVersion: Int
+ 
+     private var isGameLoaded = false
+@@ -220,6 +235,14 @@ class GLRetroView(
+         return LibretroDroid.getVariables()
+     }
+ 
++    /** RetroPad button id to the game's own name for it, when the core reports one. */
++    fun getInputDescriptors(): Map<Int, String> =
++        LibretroDroid.getInputDescriptors()
++            .mapNotNull { entry ->
++                val id = entry.substringBefore('|').toIntOrNull() ?: return@mapNotNull null
++                id to entry.substringAfter('|')
++            }.toMap()
++
+     fun updateVariables(vararg variables: Variable) {
+         variables.forEach {
+             LibretroDroid.updateVariable(it)
+@@ -247,6 +270,36 @@ class GLRetroView(
+         }
+     }
+ 
++    /**
++     * Lemuroid Plus: the game's own picture at its own resolution, before any filter or layout,
++     * for save pictures, turned upright like on screen. [callback] runs on the GL thread with null
++     * if it couldn't be read.
++     */
++    fun captureRawFrame(callback: (android.graphics.Bitmap?) -> Unit) {
++        queueEvent {
++            val data = runCatching { LibretroDroid.captureRawFrame() }.getOrNull()
++            val bitmap =
++                if (data == null || data.size < 3 || data[0] <= 0 || data[1] <= 0) {
++                    null
++                } else {
++                    runCatching {
++                        val raw =
++                            android.graphics.Bitmap.createBitmap(
++                                data, 3, data[0], data[0], data[1], android.graphics.Bitmap.Config.ARGB_8888,
++                            )
++                        if (data[2] == 0) {
++                            raw
++                        } else {
++                            // The core asks for counter-clockwise quarter turns (vertical arcade games).
++                            val matrix = android.graphics.Matrix().apply { postRotate(-90f * data[2]) }
++                            android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, false)
++                        }
++                    }.getOrNull()
++                }
++            callback(bitmap)
++        }
++    }
++
+     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+         val mappedKey = GamepadsManager.getGamepadKeyEvent(keyCode)
+         val port = (event?.device?.controllerNumber ?: 0) - 1
+@@ -413,6 +466,32 @@ class GLRetroView(
+             is ShaderConfig.CRT -> GLRetroShader(LibretroDroid.SHADER_CRT)
+             is ShaderConfig.LCD -> GLRetroShader(LibretroDroid.SHADER_LCD)
+             is ShaderConfig.Sharp -> GLRetroShader(LibretroDroid.SHADER_SHARP)
++            is ShaderConfig.Scanlines -> GLRetroShader(
++                LibretroDroid.SHADER_SCANLINES,
++                mapOf(
++                    LibretroDroid.SHADER_SCANLINES_PARAM_STRENGTH to toParam(config.strength),
++                    LibretroDroid.SHADER_SCANLINES_PARAM_BOOST to toParam(config.boost),
++                    LibretroDroid.SHADER_SCANLINES_PARAM_USE_MASK to toParam(config.mask),
++                    LibretroDroid.SHADER_SCANLINES_PARAM_MASK_STRENGTH to toParam(config.maskStrength),
++                )
++            )
++            is ShaderConfig.Handheld -> GLRetroShader(
++                LibretroDroid.SHADER_HANDHELD,
++                mapOf(
++                    LibretroDroid.SHADER_HANDHELD_PARAM_GRID to toParam(config.grid),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_GAP_LIGHT to toParam(config.screen == 0),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_PIX_SHADOW_ON to toParam(config.screen == 0 && !config.sunlit && !config.transparent),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SOFT_X_ON to toParam(config.screen == 1),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SUBPIX_ON to toParam(config.screen == 2),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_BOOST to toParam(if (config.screen == 0) 1.0f else 1.08f),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SUNLIT to toParam(config.sunlit),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SUN_BRIGHT to toParam(config.bright),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_TRANSP to toParam(config.transparent),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_RAINBOW to toParam(config.rainbow),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SCAN to toParam(config.scan),
++                    LibretroDroid.SHADER_HANDHELD_PARAM_SCAN_ON to toParam(config.scan > 0f),
++                )
++            )
+             is ShaderConfig.CUT -> GLRetroShader(
+                 LibretroDroid.SHADER_UPSCALE_CUT,
+                 buildParams(
+diff --git a/libretrodroid/src/main/java/com/swordfish/libretrodroid/LibretroDroid.java b/libretrodroid/src/main/java/com/swordfish/libretrodroid/LibretroDroid.java
+index 50eafa1..54aa62a 100644
+--- a/libretrodroid/src/main/java/com/swordfish/libretrodroid/LibretroDroid.java
++++ b/libretrodroid/src/main/java/com/swordfish/libretrodroid/LibretroDroid.java
+@@ -37,6 +37,26 @@ public class LibretroDroid {
+     public static final int SHADER_UPSCALE_CUT = 4;
+     public static final int SHADER_UPSCALE_CUT2 = 5;
+     public static final int SHADER_UPSCALE_CUT3 = 6;
++    public static final int SHADER_SCANLINES = 7;
++    public static final int SHADER_HANDHELD = 8;
++
++    public static final String SHADER_HANDHELD_PARAM_GRID = "GRID";
++    public static final String SHADER_HANDHELD_PARAM_GAP_LIGHT = "GAP_LIGHT";
++    public static final String SHADER_HANDHELD_PARAM_SOFT_X_ON = "SOFT_X_ON";
++    public static final String SHADER_HANDHELD_PARAM_PIX_SHADOW_ON = "PIX_SHADOW_ON";
++    public static final String SHADER_HANDHELD_PARAM_SUBPIX_ON = "SUBPIX_ON";
++    public static final String SHADER_HANDHELD_PARAM_BOOST = "BOOST";
++    public static final String SHADER_HANDHELD_PARAM_SUNLIT = "SUNLIT";
++    public static final String SHADER_HANDHELD_PARAM_SUN_BRIGHT = "SUN_BRIGHT";
++    public static final String SHADER_HANDHELD_PARAM_TRANSP = "TRANSP";
++    public static final String SHADER_HANDHELD_PARAM_RAINBOW = "RAINBOW";
++    public static final String SHADER_HANDHELD_PARAM_SCAN = "SCAN";
++    public static final String SHADER_HANDHELD_PARAM_SCAN_ON = "SCAN_ON";
++
++    public static final String SHADER_SCANLINES_PARAM_STRENGTH = "SCAN_STRENGTH";
++    public static final String SHADER_SCANLINES_PARAM_BOOST = "SCAN_BOOST";
++    public static final String SHADER_SCANLINES_PARAM_USE_MASK = "USE_MASK";
++    public static final String SHADER_SCANLINES_PARAM_MASK_STRENGTH = "MASK_STRENGTH";
+ 
+     public static final String SHADER_UPSCALE_CUT_PARAM_USE_DYNAMIC_BLEND = "USE_DYNAMIC_BLEND";
+     public static final String SHADER_UPSCALE_CUT_PARAM_BLEND_MIN_CONTRAST_EDGE = "BLEND_MIN_CONTRAST_EDGE";
+@@ -127,6 +147,8 @@ public class LibretroDroid {
+ 
+     public static native void updateVariable(Variable variable);
+     public static native Variable[] getVariables();
++    /** The game's own button names for player 1, as "retropadId|name" (Lemuroid Plus). */
++    public static native String[] getInputDescriptors();
+ 
+     public static native int availableDisks();
+     public static native int currentDisk();
+@@ -139,6 +161,22 @@ public class LibretroDroid {
+ 
+     public static native void refreshAspectRatio();
+ 
++    /** Lemuroid Plus: the game's picture as the core reports it; 0 before a game is loaded. */
++    public static native int getGameWidth();
++    public static native int getGameHeight();
++    /** Quarter turns the core asked for (vertical arcade games); 0-3. */
++    public static native int getGameRotation();
++    public static native float getGameAspectRatio();
++
++    public static native void setStretch(boolean stretch);
++
++    public static native void setImmersiveModeEnabled(boolean enabled);
++
++    public static native void setImmersivePlus(boolean enabled);
++
++    // Lemuroid Plus: [width, height, quarter turns, ARGB pixels...] of the game's own picture (no filter), or null.
++    public static native int[] captureRawFrame();
++
+     public static native Controller[][] getControllers();
+     public static native void setControllerType(int port, int type);
+ }
+diff --git a/libretrodroid/src/main/java/com/swordfish/libretrodroid/ShaderConfig.kt b/libretrodroid/src/main/java/com/swordfish/libretrodroid/ShaderConfig.kt
+index 5bf4514..f150fa0 100644
+--- a/libretrodroid/src/main/java/com/swordfish/libretrodroid/ShaderConfig.kt
++++ b/libretrodroid/src/main/java/com/swordfish/libretrodroid/ShaderConfig.kt
+@@ -24,6 +24,31 @@ sealed interface ShaderConfig {
+     object LCD : ShaderConfig
+     object Sharp : ShaderConfig
+ 
++    /** Lemuroid Plus: MiSTer-style scanlines (strength 0-1), with an optional RGB aperture-grille mask. */
++    data class Scanlines(
++        val strength: Float = 0.5f,
++        val boost: Float = 0.1f,
++        val mask: Boolean = false,
++        val maskStrength: Float = 0.2f,
++    ) : ShaderConfig
++
++    /**
++     * Lemuroid Plus: handheld LCD grid ([grid]) and/or Sunlit ([sunlit]). [screen] picks the look:
++     * 0 Game Boy (light gaps, pixel shadow), 1 Game Boy Color (softer sides), 2 GBA (RGB stripes).
++     */
++    data class Handheld(
++        val grid: Boolean = true,
++        val sunlit: Boolean = false,
++        val screen: Int = 0,
++        // Sunlit bright: lifted colours and a lighter shadow.
++        val bright: Boolean = false,
++        // Sunlit (pixel transparency): light pixels see-through over a backing, soft shadows; [rainbow]
++        // adds a faint rainbow sheen. [scan] > 0 adds scanlines of that strength.
++        val transparent: Boolean = false,
++        val rainbow: Boolean = false,
++        val scan: Float = 0f,
++    ) : ShaderConfig
++
+     data class CUT(
+         val useDynamicBlend: Boolean = true,
+         val blendMinContrastEdge: Float = 0.0f,
